@@ -1,0 +1,9 @@
+build/
+__pycache__/
+*.so
+*.dll
+*.dylib
+*.lib
+*.exp
+*.pdb
+screenshots/
