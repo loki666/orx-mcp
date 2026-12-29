@@ -26,13 +26,8 @@ from typing import Annotated, Any, Literal, Union
 import anyio
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-try:  # MCP Python SDK 2.x
-    from mcp.server.mcpserver import Image, MCPServer
-    from mcp.server.mcpserver.exceptions import ToolError
-except ImportError:  # MCP Python SDK 1.x
-    from mcp.server.fastmcp import FastMCP as MCPServer, Image  # type: ignore
-    from mcp.server.fastmcp.exceptions import ToolError  # type: ignore
-
+from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 HOST = os.environ.get("ORX_MCP_HOST", "127.0.0.1")
