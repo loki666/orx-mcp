@@ -1,6 +1,6 @@
 ---
 name: orx
-description: Build and debug games made with the orx engine (orx-project.org). Covers orx config (.ini) semantics such as inheritance, lists, random values and commands, objects, physics flags, animations, FX, inputs and triggers, and how to inspect, drive and test a running game with the orx MCP tools (list_objects, run_command, run_scenario, take_screenshot...). Use for any work in a project with orx config files or code that includes orx.h.
+description: Build and debug games made with the orx engine (orx-project.org). Covers orx config (.ini) semantics such as inheritance, lists, random values and commands, objects, physics flags, animations, FX, inputs and triggers, and how to check config files and inspect, drive and test a running game with the orx MCP tools (explain_config, validate_config, list_objects, run_command, run_scenario, take_screenshot...). Use for any work in a project with orx config files or code that includes orx.h.
 ---
 
 # Working on orx games
@@ -20,20 +20,30 @@ Key names are easy to misremember. These sources match the project's version of 
 
 | Syntax | Meaning |
 |---|---|
-| `[Child@Parent]` | Section inheritance. `[Child@]` drops the parent, `[Child@@]` also drops the default parent |
+| `[Child@Parent]` | Section inheritance. `[Child@@]` drops the parent, the default one included. `[Child@]` does nothing |
 | `Key = @Other` / `@Other.Key2` / `@.Key2` | Value taken from another section / key / this section |
 | `Key = @` | The section's own name. In a parent, it gives the child's name |
 | `A # B # C` | List. Keys that don't expect a list pick **a random item** |
 | `1 ~ 5`, `0 ~2~ 10` | Random value, with an optional step. Drawn at each read |
 | `Key += X` | Appends, to a copy of the value inherited so far |
 | `Key = % Command args` | Command run **each time the key is read** |
-| `% Command args` alone on a line | Command run once, at load |
+| `% Command args` alone on a line | Command run once, at load. **orx also skips the next line**, unless a `;` follows the command: leave a blank line |
 | `@file.ini@`, `@debug?file.ini@` | Include, conditional include |
 | `"a ; b"` | Block: needed for `;` or several lines |
 | `;` | Comment |
 | `![Section]` | Empties the section first. Defining a section again otherwise **extends** it |
 
 Files load in order and the last value wins, so a value that seems ignored is often overridden in a later file, such as a debug-only config.
+
+A line without `=` is dropped, **and so is the next one**. Include paths are relative to the `[Resource]` `Config` folders, not to the file that includes.
+
+## Checking the files (orx MCP tools, no running game needed)
+
+Give these tools the `.ini` that the game loads first: usually `<game>d.ini` for a debug build.
+
+- `explain_config` with a section and key: which file and line set the value, and what it overrides. Start here when a value isn't what you expect.
+- `validate_config` after editing: ignored lines, missing sections, parents, includes, textures, sounds and fonts. It doesn't know what the game's code creates or loads, nor misspelled keys, so check each warning before changing anything. The game's logs do report misspelled keys.
+- `diff_config` compares the files with the running game, so this one needs it. Use it when an edit has no effect, or to find experiments you haven't saved.
 
 `Graphic = @` with `Texture = ...` in the same section is the usual way to keep an object and its graphic together. The same works for `Text`, `Body` and so on.
 

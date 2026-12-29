@@ -30,6 +30,8 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+import orx_config
+
 HOST = os.environ.get("ORX_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ORX_MCP_PORT", "4747"))
 TOKEN = os.environ.get("ORX_MCP_TOKEN", "")
@@ -135,6 +137,28 @@ class Bridge:
                         )
         raise AssertionError("unreachable")
 
+    def request_all(self, verb: str, args: list[str]) -> list[dict[str, Any]]:
+        """Sends many requests without waiting for each reply, as the game handles several per frame."""
+        replies: list[dict[str, Any]] = []
+        with self._lock:
+            self._drop_if_stale()
+            try:
+                if self._sock is None:
+                    self._connect()
+                for start in range(0, len(args), 32):
+                    batch = args[start : start + 32]
+                    self._file.write("".join(f"{verb} {arg}\n" for arg in batch))
+                    self._file.flush()
+                    for _ in batch:
+                        raw = self._file.readline()
+                        if not raw:
+                            raise ConnectionError("bridge closed the connection")
+                        replies.append(json.loads(raw))
+            except (OSError, json.JSONDecodeError) as exc:
+                self.close()
+                raise BridgeError(f"Lost connection to the game on {HOST}:{PORT} ({exc}).") from exc
+        return replies
+
 
 bridge = Bridge()
 
@@ -195,7 +219,8 @@ mcp = MCPServer(
         "0x0000000100000010. Use list_commands to discover the ~400 built-in commands "
         "(Object.*, Config.*, Camera.*, Viewport.*, Sound.*, ...). To chain commands, use "
         "run_commands where ^ stands for the previous command's result. To play the game, use "
-        "list_inputs then press_input / tap_input; to check a behaviour, use run_scenario."
+        "list_inputs then press_input / tap_input; to check a behaviour, use run_scenario. "
+        "explain_config and validate_config read the .ini files themselves, and need no running game."
     ),
 )
 
@@ -269,6 +294,113 @@ def set_config_value(section: str, key: str, value: str) -> dict[str, Any]:
     """Sets a config value in memory. Affects objects created afterwards; existing objects keep
     their state (recreate them, or use Object.* commands). Not written to disk."""
     return _eval(f"Config.SetValue {_quote(section)} {_quote(key)} {_quote(value)}")
+
+
+MAX_ENTRIES = 100  # in a reply
+ConfigPath = Annotated[
+    str,
+    Field(description="The .ini file the game loads first. For a debug build that is usually <game>d.ini, which includes <game>.ini"),
+]
+GameDir = Annotated[
+    str | None,
+    Field(description="The game's working directory, which [Resource] paths are relative to. By default: the folder of path, and bin/ next to it"),
+]
+
+
+def _load_config(path: str, game_dir: str | None, build: str) -> orx_config.Config:
+    try:
+        return orx_config.Config(path, game_dir, build)
+    except (orx_config.ConfigError, OSError) as exc:
+        raise BridgeError(str(exc)) from exc
+
+
+@mcp.tool(annotations=READ)
+def explain_config(
+    path: ConfigPath,
+    section: str,
+    key: str | None = None,
+    game_dir: GameDir = None,
+    build: Literal["debug", "profile", "release"] = "debug",
+) -> dict[str, Any]:
+    """Tells which file and line set a config value, following includes, parents and @ references, and
+    which other values it overrides. Without a key: all the section's keys, inherited ones included.
+    Reads the files, without a running game. Commands (%...) are not run."""
+    config = _load_config(path, game_dir, build)
+    try:
+        out = orx_config.explain_value(config, section, key) if key else orx_config.explain_section(config, section)
+    except orx_config.ConfigError as exc:
+        raise BridgeError(str(exc)) from exc
+    if config.notes:
+        out["notes"] = config.notes
+    return out
+
+
+@mcp.tool(annotations=READ)
+def validate_config(
+    path: ConfigPath,
+    game_dir: GameDir = None,
+    build: Literal["debug", "profile", "release"] = "debug",
+) -> dict[str, Any]:
+    """Checks config files without running the game: syntax that orx ignores, missing includes, parents,
+    sections, textures, sounds and fonts, @ references that lead nowhere, values replaced in the same file.
+    Sections and textures that the game's code creates are reported as missing: check before "fixing"."""
+    config = _load_config(path, game_dir, build)
+    problems, notes = orx_config.validate(config)
+    out: dict[str, Any] = {
+        "files": config.files,
+        "sections": len(config.sections),
+        "errors": sum(severity == "error" for severity, _, _ in problems),
+        "warnings": sum(severity == "warning" for severity, _, _ in problems),
+        "problems": [f"{severity}: {f'{site}: ' if site else ''}{text}" for severity, site, text in problems[:MAX_ENTRIES]],
+    }
+    if len(problems) > MAX_ENTRIES:
+        out["not_shown"] = len(problems) - MAX_ENTRIES
+    if notes:
+        out["notes"] = notes
+    return out
+
+
+@mcp.tool(annotations=READ)
+def diff_config(
+    path: ConfigPath,
+    section: str | None = None,
+    build: Literal["debug", "profile", "release"] = "debug",
+) -> dict[str, Any]:
+    """Compares the config files with what the running game holds, for one section or all of them. Shows
+    edits the game hasn't loaded yet, and values changed in the game (set_config_value, its code) that
+    aren't in the files."""
+    status = _check(bridge.request("PING"))
+    config = _load_config(path, status.get("cwd"), build)
+    in_game = _check(bridge.request("SECTIONS"))["sections"]
+    if section is not None and section not in config.sections and section not in in_game:
+        raise BridgeError(f"No section [{section}], neither in the files nor in the game")
+
+    in_files = [name for name in config.sections if config.sections[name].sites]
+    wanted = in_files if section is None else [section] if section in config.sections else []
+    present = set(in_game)
+    asked = [name for name in wanted if name in present]
+    differences: dict[str, Any] = {}
+    for name, reply in zip(asked, bridge.request_all("RAWKEYS", asked)):
+        difference = orx_config.diff_section(config, name, _check(reply))
+        if difference:
+            differences[name] = difference
+    out: dict[str, Any] = {
+        "game": status.get("cwd"),
+        "compared": len(asked),
+        "different": len(differences),
+        "differences": dict(list(differences.items())[:MAX_ENTRIES]),
+        "only_in_files": [name for name in wanted if name not in present][:MAX_ENTRIES],
+    }
+    only_in_game = [name for name in in_game if name not in config.sections and not orx_config.from_engine(name)]
+    if section is None:
+        out["only_in_game"] = only_in_game[:MAX_ENTRIES]
+        if len(only_in_game) > MAX_ENTRIES:
+            out["only_in_game_total"] = len(only_in_game)
+    elif section in only_in_game:
+        out["only_in_game"] = [section]
+    if config.notes:
+        out["notes"] = config.notes
+    return out
 
 
 @mcp.tool(annotations=READ)

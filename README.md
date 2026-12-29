@@ -74,7 +74,7 @@ Claude Desktop (`claude_desktop_config.json`):
 { "mcpServers": { "orx": { "command": "python", "args": ["/absolute/path/to/server/orx_mcp_server.py"] } } }
 ```
 
-Update the plugin and the server together: the server needs a plugin that knows `RAWKEYS`, `INPUTS` and `INPUT`.
+`server/orx_config.py` must stay next to `orx_mcp_server.py`. Update the plugin and the server together: the server needs a plugin that knows `RAWKEYS`, `INPUTS` and `INPUT`.
 
 The MCP server must run on the same machine as the game. Screenshots are read from the game's folder.
 
@@ -88,6 +88,9 @@ The MCP server must run on the same machine as the game. Screenshots are read fr
 | `list_commands` | Command prototypes, filtered by prefix (`Object.`, `Camera.` …) |
 | `list_config_sections` / `get_config_section` | Browse config: keys, lists, parent section. Values are literal, nothing is evaluated |
 | `get_config_value` / `set_config_value` | Read resolved values / change config in memory |
+| `explain_config` | Which file and line set a config value, through includes, parents and `@` references, and what it overrides |
+| `validate_config` | Mistakes in config files: lines orx ignores, missing sections, parents, includes and assets |
+| `diff_config` | Differences between the config files and the running game |
 | `list_objects` | Live objects: GUID, name, group, enabled, world position, parent/owner |
 | `create_object` / `delete_object` | Spawn from a config section / remove by GUID |
 | `list_inputs` | Inputs of the current set: name, bound keys, value, active |
@@ -97,6 +100,17 @@ The MCP server must run on the same machine as the game. Screenshots are read fr
 | `take_screenshot` | The next rendered frame, returned as an image |
 
 Things to try with Claude: *"list what's in the scene"*, *"make the enemies twice as fast and show me"*, *"why does Player have no body? check its config and the logs"*, *"slow the game to 25% and take a screenshot"*.
+
+### Config files
+
+`explain_config` and `validate_config` read the `.ini` files directly, so the game doesn't have to run, or even start. Point them at the file the game loads first, usually `<game>d.ini` for a debug build.
+
+They follow orx's own loader, including its less obvious rules, but they never run commands:
+
+- `% Command` lines and `%` values are reported, not evaluated. The same goes for `@condition?file@` includes, unless the condition is a build, a platform or a plain config value.
+- Sections, textures and files that only the game's code creates or loads are unknown to them, so `validate_config` can warn about something that works.
+- Misspelled keys are not detected. Debug builds of orx log those.
+- Encrypted files are skipped.
 
 ### Inputs and scenarios
 
