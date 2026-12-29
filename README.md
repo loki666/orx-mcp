@@ -123,6 +123,17 @@ An input that Claude holds overrides the player. It's released by `release_input
 
 Scenarios run in real time, not frame by frame, for 30 seconds of waits and timeouts at most. Held inputs are released at the end, but other changes to the game stay.
 
+## 4. Optional: the orx skill
+
+`skills/orx` is a [Claude Code skill](https://code.claude.com/docs/en/skills). It teaches Claude orx's config rules and common traps, and how to debug a running game with these tools. It also helps when no game is running. Copy it into your game's project:
+
+```sh
+mkdir -p <your game>/.claude/skills
+cp -r skills/orx <your game>/.claude/skills/
+```
+
+Or copy it to `~/.claude/skills/` to have it in all your projects.
+
 ## Security
 
 The bridge can run **any** orx command in your game, including `Config.Save` and resource access. So:
