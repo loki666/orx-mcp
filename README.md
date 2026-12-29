@@ -74,6 +74,8 @@ Claude Desktop (`claude_desktop_config.json`):
 { "mcpServers": { "orx": { "command": "python", "args": ["/absolute/path/to/server/orx_mcp_server.py"] } } }
 ```
 
+Update the plugin and the server together: the server needs a plugin that knows `RAWKEYS`, `INPUTS` and `INPUT`.
+
 The MCP server must run on the same machine as the game. Screenshots are read from the game's folder.
 
 ## Tools
@@ -84,14 +86,42 @@ The MCP server must run on the same machine as the game. Screenshots are read fr
 | `run_command` | Any orx console command line, with its result and the log lines it produced |
 | `run_commands` | Several commands in order. A standalone `^` becomes the previous result |
 | `list_commands` | Command prototypes, filtered by prefix (`Object.`, `Camera.` …) |
-| `list_config_sections` / `get_config_section` | Browse config: keys, lists, parent section |
+| `list_config_sections` / `get_config_section` | Browse config: keys, lists, parent section. Values are literal, nothing is evaluated |
 | `get_config_value` / `set_config_value` | Read resolved values / change config in memory |
 | `list_objects` | Live objects: GUID, name, group, enabled, world position, parent/owner |
 | `create_object` / `delete_object` | Spawn from a config section / remove by GUID |
+| `list_inputs` | Inputs of the current set: name, bound keys, value, active |
+| `press_input` / `release_input` / `tap_input` | Play the game, by input name (`MoveLeft`, not a key) |
+| `run_scenario` | A short test: commands, inputs, waits and checks, stopping at the first failure |
 | `get_logs` | Recent log lines (new ones since the last call by default) |
 | `take_screenshot` | The next rendered frame, returned as an image |
 
 Things to try with Claude: *"list what's in the scene"*, *"make the enemies twice as fast and show me"*, *"why does Player have no body? check its config and the logs"*, *"slow the game to 25% and take a screenshot"*.
+
+### Inputs and scenarios
+
+An input that Claude holds overrides the player. It's released by `release_input`, or by itself as soon as the connection closes, so a crash on Claude's side never leaves one stuck. `Input.SetValue <input> <value> true` through `run_command` doesn't have that safety net.
+
+`run_scenario` takes a list of steps:
+
+| Step | Fields |
+|---|---|
+| `command` | `command`. A standalone `^` is the previous command step's result |
+| `press`, `release`, `tap` | `input`, `value` (1 by default, not for `release`), `ms` (`tap` only, 100 by default) |
+| `wait` | `ms` |
+| `expect_objects` | `name` (exact), `op` (`gte`), `count` (1), `timeout_ms` |
+| `expect_result` | `command`, `op` (`eq`), `value`, `timeout_ms` |
+| `expect_logs` | `contains` (with `timeout_ms`) or `not_contains`, in lines logged since the start |
+
+`op` is one of `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, plus `contains` for `expect_result`. With `timeout_ms`, a check is repeated until it passes or time runs out.
+
+```json
+[{"do": "press", "input": "MoveRight"},
+ {"do": "expect_objects", "name": "Explosion", "timeout_ms": 3000},
+ {"do": "expect_logs", "not_contains": "ERROR"}]
+```
+
+Scenarios run in real time, not frame by frame, for 30 seconds of waits and timeouts at most. Held inputs are released at the end, but other changes to the game stay.
 
 ## Security
 
@@ -109,8 +139,11 @@ Plain TCP. Each request is one text line, and each response is one JSON line. Yo
 ```
 PING                   AUTH <token>          EVAL <command line>
 COMMANDS [prefix]      SECTIONS [prefix]     KEYS <section>
-OBJECTS [name filter]  LOGS [since-seq]
+OBJECTS [name filter]  LOGS [since-seq]       RAWKEYS <section>
+INPUTS                 INPUT <name> <value|reset>
 ```
+
+`KEYS` resolves values, which runs any `%command` they contain and draws random ranges. `RAWKEYS` returns them as written.
 
 You can poke at it with `nc 127.0.0.1 4747`. That makes it easy to drive from other tools too, like editors, test scripts or CI smoke tests.
 
@@ -118,6 +151,6 @@ You can poke at it with `nc 127.0.0.1 4747`. That makes it easy to drive from ot
 
 - Release builds of orx don't emit engine debug messages, so failed commands come back with fewer explanations.
 - `set_config_value` doesn't write to disk. To persist changes, edit the `.ini` files: with `Config` in `WatchList`, orx hot-reloads them.
-- Possible next steps: simulated input (`Input.SetValue` already works through `run_command`), push notifications for events, and an MCP resource that exposes the config files.
+- Possible next steps: push notifications for events, and an MCP resource that exposes the config files.
 
 License: zlib, same as orx.
