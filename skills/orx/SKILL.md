@@ -54,7 +54,7 @@ Start with `game_status`, and check that `cwd` is the project you expect. If it 
 
 **Commands can report success when nothing worked:**
 
-- `Object.Create`, `Object.FindNext` and `Object.Set*` return `0xFFFFFFFFFFFFFFFF` for "no such object / section". `create_object` does too, with `ok: true`.
+- `Object.Create`, `Object.FindNext` and `Object.Set*` return `0xFFFFFFFFFFFFFFFF` for "no such object / section", with `ok: true` in `run_command` and `run_commands`. `create_object`, `delete_object` and `command` steps in scenarios do report it as a failure.
 - Getters on a deleted or wrong GUID return a plain default, such as `(0, 0, 0)` for a position. Check with `list_objects` first.
 - `Config.GetValue` on a missing key gives an empty string, and may create the section: afterwards `Config.HasSection` says true.
 - Debug builds log what went wrong next to the result: missing sections, textures that can't load, even `<Positon> was found instead of requested key <Position>, typo?`. Read `logs` every time. Release builds log far less.

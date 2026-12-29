@@ -38,6 +38,7 @@ from mcp.types import ToolAnnotations
 HOST = os.environ.get("ORX_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ORX_MCP_PORT", "4747"))
 TOKEN = os.environ.get("ORX_MCP_TOKEN", "")
+NO_OBJECT = "0XFFFFFFFFFFFFFFFF"  # orxU64_UNDEFINED, upper case
 TIMEOUT = float(os.environ.get("ORX_MCP_TIMEOUT", "10"))
 
 
@@ -174,6 +175,15 @@ def _eval(command: str, via: Bridge | None = None) -> dict[str, Any]:
     return out
 
 
+def _eval_object(command: str, via: Bridge | None = None) -> dict[str, Any]:
+    """Like _eval, but orx's "no such object" GUID is a failure: orx itself reports a success."""
+    out = _eval(command, via)
+    if out["ok"] and str(out["result"]).upper() == NO_OBJECT:
+        del out["result"]
+        out = {**out, "ok": False, "error": f"{command}: no such object or config section (see logs)"}
+    return out
+
+
 def _check(reply: dict[str, Any]) -> dict[str, Any]:
     if not reply.get("ok"):
         raise BridgeError(reply.get("error", "bridge error"))
@@ -277,13 +287,13 @@ def list_objects(name_filter: str = "") -> dict[str, Any]:
 @mcp.tool(annotations=WRITE)
 def create_object(config_section: str) -> dict[str, Any]:
     """Creates an object from a config section (with its children) and returns its GUID."""
-    return _eval(f"Object.Create {_quote(config_section)}")
+    return _eval_object(f"Object.Create {_quote(config_section)}")
 
 
 @mcp.tool(annotations=WRITE)
 def delete_object(guid: str) -> dict[str, Any]:
     """Deletes a live object by GUID (as returned by list_objects)."""
-    return _eval(f"Object.Delete {guid}")
+    return _eval_object(f"Object.Delete {guid}")
 
 
 @mcp.tool(annotations=READ)
@@ -342,7 +352,8 @@ class _Step(BaseModel):
 
 
 class CommandStep(_Step):
-    """Runs an orx command; a standalone ^ is the previous command step's result."""
+    """Runs an orx command; a standalone ^ is the previous command step's result. Fails if the
+    command does, or if it finds no object: use expect_result to check that there is none."""
 
     do: Literal["command"]
     command: Line
@@ -493,7 +504,7 @@ def _run_scenario(steps: list[Any]) -> dict[str, Any]:
             record: dict[str, Any] = {"ok": False, **step.model_dump(exclude_defaults=True)}
             done.append(record)
             if step.do == "command":
-                reply = _eval(_chain(step.command, previous), via)
+                reply = _eval_object(_chain(step.command, previous), via)
                 record.update(reply)
                 if not reply["ok"]:
                     raise BridgeError(reply["error"])

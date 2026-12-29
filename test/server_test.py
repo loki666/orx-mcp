@@ -120,6 +120,16 @@ class ServerTest(unittest.TestCase):
             "INPUT Fire 1.000000", "INPUT Fire reset",
         ])
 
+    def test_missing_objects_are_failures(self):
+        none = "0xFFFFFFFFFFFFFFFF"
+        game.results = {"Object.Create Typo": [none, none], "Object.Delete 0x123": [none], "Object.FindNext Typo": [none]}
+        self.assertFalse(server.create_object("Typo")["ok"])
+        self.assertFalse(server.delete_object("0x123")["ok"])
+        result = self.scenario({"do": "command", "command": "Object.Create Typo"})
+        self.assertEqual((result["ok"], result["failed_step"]), (False, 1))
+        self.assertTrue(self.scenario({"do": "expect_result", "command": "Object.FindNext Typo", "value": none})["ok"])
+        self.assertEqual(server.create_object("Bullet"), {"ok": True, "result": "0x1"})
+
     def test_scenario_stops_at_first_failure(self):
         result = self.scenario(
             {"do": "expect_objects", "name": "Boss", "timeout_ms": 120},
