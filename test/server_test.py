@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -12,7 +13,7 @@ from pathlib import Path
 
 class FakeGame:
     def __init__(self):
-        self.objects, self.results = [], {}
+        self.objects, self.results, self.config = [], {}, {}
         self.received, self.delay, self.last_seq, self.clients = [], 0, 0, []
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
@@ -37,6 +38,10 @@ class FakeGame:
                         reply["logs"] = reply["logs"][-3:]
                 if verb == "OBJECTS":
                     reply["objects"] = [{"name": name} for name in self.objects]
+                if verb == "SECTIONS":
+                    reply["sections"] = list(self.config)
+                if verb == "RAWKEYS":
+                    reply.update(section=args, parent=None, keys=self.config[args])
                 if args in self.results:
                     reply["result"] = self.results[args].pop(0)
                 client.sendall((json.dumps(reply) + "\n").encode())
@@ -67,6 +72,17 @@ class ServerTest(unittest.TestCase):
 
     def scenario(self, *steps):
         return server._run_scenario(TypeAdapter(list[server.Step]).validate_python(list(steps)))
+
+    def test_diff_config(self):
+        names = [f"S{i}" for i in range(70)]  # more than one batch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "game.ini")
+            path.write_text("".join(f"[{name}]\nX = 1\n" for name in names) + "[New]\nX = 1\n")
+            game.config = {**{name: {"X": "1"} for name in names}, "S69": {"X": "2"}, "Runtime": {}, "orx:own": {}}
+            out = server.diff_config(str(path))
+        self.assertEqual(out["compared"], 70)
+        self.assertEqual(out["differences"], {"S69": {"keys": {"X": {"files": "1", "set_at": "game.ini:140", "game": "2"}}}})
+        self.assertEqual((out["only_in_files"], out["only_in_game"]), (["New"], ["Runtime"]))
 
     def test_timed_out_command_is_not_resent(self):
         game.delay = 0.8
