@@ -59,7 +59,7 @@ Notes:
 ## 3. Connect Claude
 
 ```sh
-pip install "mcp>=1.2"           # pillow is optional, for .tga/.bmp screenshots
+pip install -U "mcp>=2"          # pillow is optional, for .tga/.bmp screenshots
 
 # Claude Code
 claude mcp add orx -- python /absolute/path/to/server/orx_mcp_server.py
