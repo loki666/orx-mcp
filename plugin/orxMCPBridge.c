@@ -19,6 +19,9 @@
  *                               the commands they contain and draws random ones
  *   RAWKEYS <section>        -> same, but with literal values: nothing gets evaluated
  *   OBJECTS [name filter]    -> live objects: GUID, name, enabled, position, parent, group
+ *   INPUTS                   -> inputs of the current input set: bindings, value, active, held
+ *   INPUT <name> <value>     -> holds an input at this value, whatever the player does
+ *   INPUT <name> reset       -> releases it. Also happens by itself when the client disconnects
  *   LOGS [since]             -> log lines with a sequence number greater than <since>
  *
  * Config ([MCPBridge] section, all optional):
@@ -82,16 +85,26 @@
 #define mcpKU32_LOG_LENGTH            1024
 #define mcpKU32_RESULT_SIZE           16384
 #define mcpKU32_DEFAULT_MAX_REQUESTS  32
+#define mcpKU32_MAX_HELD_INPUTS       32
 
 
 /***************************************************************************
  * Structures                                                              *
  ***************************************************************************/
 
+typedef struct __mcpHELD_INPUT_t
+{
+  orxSTRINGID stSetID;   /* Values belong to a set, and the game can switch sets while we hold an input */
+  orxSTRINGID stNameID;
+
+} mcpHELD_INPUT;
+
 typedef struct __mcpCLIENT_t
 {
   mcpSOCKET stSocket;
   orxBOOL   bAuthenticated;
+  mcpHELD_INPUT astHeld[mcpKU32_MAX_HELD_INPUTS];
+  orxU32    u32HeldCount;
   orxU32    u32InputLength;
   orxCHAR   acInput[mcpKU32_INPUT_BUFFER_SIZE];
 
@@ -589,6 +602,186 @@ static void mcpHandle_Logs(const orxSTRING _zSince, mcpBUFFER *_pstOut)
   mcpBuffer_Raw(_pstOut, "}");
 }
 
+/* Finds an input held by a client, returns its index or orxU32_UNDEFINED */
+static orxU32 mcpInput_FindHeld(const mcpCLIENT *_pstClient, orxSTRINGID _stSetID, orxSTRINGID _stNameID)
+{
+  orxU32 i;
+
+  for(i = 0; i < _pstClient->u32HeldCount; i++)
+  {
+    if((_pstClient->astHeld[i].stSetID == _stSetID) && (_pstClient->astHeld[i].stNameID == _stNameID))
+    {
+      return i;
+    }
+  }
+  return orxU32_UNDEFINED;
+}
+
+/* Gives a held input back to the player, in the set it was pressed in */
+static void mcpInput_Release(mcpCLIENT *_pstClient, orxU32 _u32Index)
+{
+  const orxSTRING zSet     = orxString_GetFromID(_pstClient->astHeld[_u32Index].stSetID);
+  const orxSTRING zName    = orxString_GetFromID(_pstClient->astHeld[_u32Index].stNameID);
+  const orxSTRING zCurrent = orxInput_GetCurrentSet();
+
+  if(orxString_Compare(zSet, zCurrent) == 0)
+  {
+    orxInput_ResetValue(zName);
+  }
+  else
+  {
+    const orxSTRING zIter;
+
+    /* Selecting a set that was removed would create it again */
+    for(zIter = orxInput_GetNextSet(orxNULL);
+        (zIter != orxNULL) && (orxString_Compare(zIter, zSet) != 0);
+        zIter = orxInput_GetNextSet(zIter));
+
+    if(zIter != orxNULL)
+    {
+      orxInput_SelectSet(zSet);
+      orxInput_ResetValue(zName);
+      orxInput_SelectSet(zCurrent);
+    }
+  }
+
+  _pstClient->astHeld[_u32Index] = _pstClient->astHeld[--_pstClient->u32HeldCount];
+}
+
+static void mcpHandle_Inputs(const mcpCLIENT *_pstClient, mcpBUFFER *_pstOut)
+{
+  const orxSTRING zSet = orxInput_GetCurrentSet();
+  const orxSTRING zName;
+  orxBOOL         bFirst = orxTRUE;
+
+  mcpBuffer_Raw(_pstOut, "{\"ok\":true,");
+  mcpBuffer_Key(_pstOut, "set");
+  mcpBuffer_String(_pstOut, zSet);
+  mcpBuffer_Raw(_pstOut, ",\"inputs\":[");
+
+  for(zName = orxInput_GetNext(orxNULL); zName != orxNULL; zName = orxInput_GetNext(zName))
+  {
+    orxINPUT_TYPE aeTypes[orxINPUT_KU32_BINDING_NUMBER];
+    orxENUM       aeIDs[orxINPUT_KU32_BINDING_NUMBER];
+    orxINPUT_MODE aeModes[orxINPUT_KU32_BINDING_NUMBER];
+
+    if(!bFirst) mcpBuffer_Raw(_pstOut, ",");
+    bFirst = orxFALSE;
+
+    mcpBuffer_Raw(_pstOut, "{");
+    mcpBuffer_Key(_pstOut, "name");
+    mcpBuffer_String(_pstOut, zName);
+    mcpBuffer_Raw(_pstOut, ",\"bindings\":[");
+    if(orxInput_GetBindingList(zName, aeTypes, aeIDs, aeModes) != orxSTATUS_FAILURE)
+    {
+      orxU32  i;
+      orxBOOL bFirstBinding = orxTRUE;
+
+      for(i = 0; i < orxINPUT_KU32_BINDING_NUMBER; i++)
+      {
+        if(aeTypes[i] != orxINPUT_TYPE_NONE)
+        {
+          if(!bFirstBinding) mcpBuffer_Raw(_pstOut, ",");
+          bFirstBinding = orxFALSE;
+          mcpBuffer_String(_pstOut, orxInput_GetBindingName(aeTypes[i], aeIDs[i], aeModes[i]));
+        }
+      }
+    }
+    mcpBuffer_Printf(_pstOut, "],\"value\":%g,\"active\":%s,\"held\":%s}", orxInput_GetValue(zName),
+                     orxInput_IsActive(zName) ? "true" : "false",
+                     (mcpInput_FindHeld(_pstClient, orxString_GetID(zSet), orxString_GetID(zName)) != orxU32_UNDEFINED) ? "true" : "false");
+  }
+
+  mcpBuffer_Raw(_pstOut, "]}");
+}
+
+/* _zArgs is modified in place */
+static void mcpHandle_Input(mcpCLIENT *_pstClient, orxCHAR *_zArgs, mcpBUFFER *_pstOut)
+{
+  const orxSTRING zSet = orxInput_GetCurrentSet();
+  const orxSTRING zName;
+  orxCHAR        *zValue = strrchr(_zArgs, ' ');
+  orxSTRINGID     stNameID;
+  orxU32          i;
+
+  if((zValue == orxNULL) || (zValue == _zArgs) || (zValue[1] == orxCHAR_NULL))
+  {
+    mcpBuffer_Error(_pstOut, "INPUT needs <name> <value|reset>");
+    return;
+  }
+  *zValue++ = orxCHAR_NULL;
+
+  if(orxString_ICompare(zValue, "reset") == 0)
+  {
+    orxBOOL bFound = orxFALSE;
+
+    /* In whichever set(s) it was pressed */
+    stNameID = orxString_GetID(_zArgs);
+    for(i = _pstClient->u32HeldCount; i > 0; i--)
+    {
+      if(_pstClient->astHeld[i - 1].stNameID == stNameID)
+      {
+        mcpInput_Release(_pstClient, i - 1);
+        bFound = orxTRUE;
+      }
+    }
+    if(bFound == orxFALSE)
+    {
+      mcpBuffer_Error(_pstOut, "This connection doesn't hold that input (closing a connection releases its inputs)");
+      return;
+    }
+  }
+  else
+  {
+    orxFLOAT        fValue;
+    const orxSTRING zRemaining = orxSTRING_EMPTY;
+
+    /* The range check also refuses NaN */
+    if((orxString_ToFloat(zValue, &fValue, &zRemaining) == orxSTATUS_FAILURE) || (*zRemaining != orxCHAR_NULL)
+    || !((fValue >= -1000000.0f) && (fValue <= 1000000.0f)))
+    {
+      mcpBuffer_Error(_pstOut, "Input value must be a number, or reset");
+      return;
+    }
+
+    /* Setting an unknown input would create it */
+    for(zName = orxInput_GetNext(orxNULL);
+        (zName != orxNULL) && (orxString_Compare(zName, _zArgs) != 0);
+        zName = orxInput_GetNext(zName));
+    if(zName == orxNULL)
+    {
+      mcpBuffer_Error(_pstOut, "No such input in the current input set (names are case-sensitive, see INPUTS)");
+      return;
+    }
+    stNameID = orxString_GetID(zName);
+
+    for(i = 0; i < mcpKU32_MAX_CLIENTS; i++)
+    {
+      if((sstMCP.apstClients[i] != orxNULL) && (sstMCP.apstClients[i] != _pstClient)
+      && (mcpInput_FindHeld(sstMCP.apstClients[i], orxString_GetID(zSet), stNameID) != orxU32_UNDEFINED))
+      {
+        mcpBuffer_Error(_pstOut, "Another connection already holds that input");
+        return;
+      }
+    }
+
+    if(mcpInput_FindHeld(_pstClient, orxString_GetID(zSet), stNameID) == orxU32_UNDEFINED)
+    {
+      if(_pstClient->u32HeldCount >= mcpKU32_MAX_HELD_INPUTS)
+      {
+        mcpBuffer_Error(_pstOut, "Too many held inputs");
+        return;
+      }
+      _pstClient->astHeld[_pstClient->u32HeldCount].stSetID  = orxString_GetID(zSet);
+      _pstClient->astHeld[_pstClient->u32HeldCount].stNameID = stNameID;
+      _pstClient->u32HeldCount++;
+    }
+    orxInput_SetPermanentValue(zName, fValue);
+  }
+
+  mcpBuffer_Raw(_pstOut, "{\"ok\":true}");
+}
+
 /* Dispatches one request line. _zLine is modified in place. */
 static void mcpHandleRequest(mcpCLIENT *_pstClient, orxCHAR *_zLine, mcpBUFFER *_pstOut)
 {
@@ -625,8 +818,10 @@ static void mcpHandleRequest(mcpCLIENT *_pstClient, orxCHAR *_zLine, mcpBUFFER *
   else if(orxString_ICompare(zVerb, "KEYS") == 0)     mcpHandle_Keys(zArgs, orxFALSE, _pstOut);
   else if(orxString_ICompare(zVerb, "RAWKEYS") == 0)  mcpHandle_Keys(zArgs, orxTRUE, _pstOut);
   else if(orxString_ICompare(zVerb, "OBJECTS") == 0)  mcpHandle_Objects(zArgs, _pstOut);
+  else if(orxString_ICompare(zVerb, "INPUTS") == 0)   mcpHandle_Inputs(_pstClient, _pstOut);
+  else if(orxString_ICompare(zVerb, "INPUT") == 0)    mcpHandle_Input(_pstClient, zArgs, _pstOut);
   else if(orxString_ICompare(zVerb, "LOGS") == 0)     mcpHandle_Logs(zArgs, _pstOut);
-  else                                                mcpBuffer_Error(_pstOut, "Unknown verb (PING, EVAL, COMMANDS, SECTIONS, KEYS, RAWKEYS, OBJECTS, LOGS)");
+  else                                                mcpBuffer_Error(_pstOut, "Unknown verb (PING, EVAL, COMMANDS, SECTIONS, KEYS, RAWKEYS, OBJECTS, INPUTS, INPUT, LOGS)");
 
   mcpBuffer_Raw(_pstOut, "\n");
 }
@@ -651,6 +846,11 @@ static void mcpCloseClient(orxU32 _u32Index)
   mcpCLIENT *pstClient = sstMCP.apstClients[_u32Index];
   if(pstClient != orxNULL)
   {
+    /* orx may already be shutting down */
+    while((pstClient->u32HeldCount > 0) && (orxModule_IsInitialized(orxMODULE_ID_INPUT) != orxFALSE))
+    {
+      mcpInput_Release(pstClient, pstClient->u32HeldCount - 1);
+    }
     mcpCloseSocket(pstClient->stSocket);
     orxMemory_Free(pstClient);
     sstMCP.apstClients[_u32Index] = orxNULL;

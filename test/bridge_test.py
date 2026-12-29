@@ -29,6 +29,63 @@ class BridgeTest(unittest.TestCase):
     def set(self, key, value):
         self.assertTrue(self.ask(f'EVAL Config.SetValue BridgeTest {key} "{value}"')["ok"])
 
+    def use_input_set(self):
+        """Selects an input set of our own, with one input, and goes back to the game's afterwards."""
+        original = self.ask("INPUTS")["set"]
+        self.ask("EVAL Input.SelectSet BridgeTestSet")
+        self.ask("EVAL Input.SetValue BridgeTestGo 0")
+
+        def restore():
+            self.connect()
+            self.ask(f'EVAL Input.SelectSet "{original}"')
+            self.sock.close()
+            self.file.close()
+
+        self.addCleanup(restore)
+
+    def go(self):
+        for _ in range(3):  # let a few frames pass, each reply takes one
+            inputs = self.ask("INPUTS")["inputs"]
+        return next(item for item in inputs if item["name"] == "BridgeTestGo")
+
+    def test_press_and_release(self):
+        self.use_input_set()
+        self.assertTrue(self.ask("INPUT BridgeTestGo 1")["ok"])
+        self.assertEqual(self.go(), {"name": "BridgeTestGo", "bindings": [], "value": 1, "active": True, "held": True})
+        self.assertTrue(self.ask("INPUT BridgeTestGo -0.5")["ok"])
+        self.assertLess(self.go()["value"], -0.3)  # -0.5 minus the dead zone
+        self.assertTrue(self.ask("INPUT BridgeTestGo reset")["ok"])
+        self.assertEqual((self.go()["active"], self.go()["held"]), (False, False))
+        self.assertFalse(self.ask("INPUT BridgeTestGo reset")["ok"])
+
+    def test_bad_inputs_are_refused(self):
+        self.use_input_set()
+        for args in ("", "BridgeTestGo", "BridgeTestGo ", "BridgeTestGo fast", "BridgeTestGo 1x", "BridgeTestGo nan",
+                     "BridgeTestGo inf", "BridgeTestNope 1", "bridgetestgo 1"):
+            self.assertFalse(self.ask(f"INPUT {args}")["ok"], args)
+        self.assertEqual([item["name"] for item in self.ask("INPUTS")["inputs"]], ["BridgeTestGo"])
+
+    def test_disconnecting_releases_inputs(self):
+        self.use_input_set()
+        self.ask("INPUT BridgeTestGo 1")
+        first = self.sock, self.file
+        self.connect()
+        self.assertTrue(self.go()["active"])
+        self.assertIn("Another connection", self.ask("INPUT BridgeTestGo 1")["error"])
+        for item in first:
+            item.close()
+        self.assertFalse(self.go()["active"])
+        self.assertTrue(self.ask("INPUT BridgeTestGo 1")["ok"])
+
+    def test_release_after_the_game_switched_sets(self):
+        self.use_input_set()
+        self.ask("INPUT BridgeTestGo 1")
+        self.ask("EVAL Input.SelectSet BridgeTestOther")
+        self.assertTrue(self.ask("INPUT BridgeTestGo reset")["ok"])
+        self.assertEqual(self.ask("INPUTS")["set"], "BridgeTestOther")
+        self.ask("EVAL Input.SelectSet BridgeTestSet")
+        self.assertFalse(self.go()["active"])
+
     def test_rawkeys_evaluates_nothing(self):
         self.set("Ran", "no")
         self.set("Command", "%Config.SetValue BridgeTest Ran yes")
