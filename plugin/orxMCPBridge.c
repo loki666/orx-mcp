@@ -15,7 +15,9 @@
  *   EVAL <command line>      -> orxCommand_Evaluate result + logs emitted during it
  *   COMMANDS [prefix]        -> registered commands and their prototypes
  *   SECTIONS [prefix]        -> config section names
- *   KEYS <section>           -> keys & values of a config section (with parent)
+ *   KEYS <section>           -> keys & values of a config section (with parent). Resolves values: runs
+ *                               the commands they contain and draws random ones
+ *   RAWKEYS <section>        -> same, but with literal values: nothing gets evaluated
  *   OBJECTS [name filter]    -> live objects: GUID, name, enabled, position, parent, group
  *   LOGS [since]             -> log lines with a sequence number greater than <since>
  *
@@ -60,6 +62,11 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+
+/* Without this (or SO_NOSIGPIPE on macOS), sending to a client that's gone raises SIGPIPE, which kills the game */
+#ifndef MSG_NOSIGNAL
+  #define MSG_NOSIGNAL 0
+#endif
 
 
 /***************************************************************************
@@ -348,12 +355,16 @@ static void mcpHandle_Eval(const orxSTRING _zCommand, mcpBUFFER *_pstOut)
   }
 
   /* Unloading/reloading this very plugin from inside its own update would pull the code
-   * out from under us (crash), so it's only allowed from the game or its console. */
+   * out from under us (crash), so it's only allowed from the game or its console.
+   * Covers Command.[Un]LoadPlugin and their built-in aliases Plugin.[Un]Load. */
   {
-    orxCHAR acLower[1024];
-    orxString_NPrint(acLower, sizeof(acLower), "%s", _zCommand);
-    orxString_LowerCase(acLower);
-    if((orxString_SearchString(acLower, "loadplugin") != orxNULL) && (orxString_SearchString(acLower, "mcpbridge") != orxNULL))
+    orxSTRING zLower = orxString_LowerCase(orxString_Duplicate(_zCommand));
+    orxBOOL   bSelf  = ((orxString_SearchString(zLower, "mcpbridge") != orxNULL)
+                     && ((orxString_SearchString(zLower, "loadplugin") != orxNULL)
+                      || (orxString_SearchString(zLower, "plugin.load") != orxNULL)
+                      || (orxString_SearchString(zLower, "plugin.unload") != orxNULL))) ? orxTRUE : orxFALSE;
+    orxString_Delete(zLower);
+    if(bSelf != orxFALSE)
     {
       mcpBuffer_Error(_pstOut, "The bridge can't load/unload itself over its own connection; use the orx console or game code");
       return;
@@ -429,7 +440,41 @@ static void mcpHandle_Sections(const orxSTRING _zPrefix, mcpBUFFER *_pstOut)
   mcpBuffer_Raw(_pstOut, "]}");
 }
 
-static void mcpHandle_Keys(const orxSTRING _zSection, mcpBUFFER *_pstOut)
+/* Appends a config value as written: "text", or ["a","b"] for lists. Unlike the regular
+ * getters, this never runs commands (%...) nor draws random values. */
+static void mcpBuffer_RawValue(mcpBUFFER *_pstOut, const orxSTRING _zKey)
+{
+  orxSTRING zRaw = orxConfig_DuplicateRawValue(_zKey);
+
+  /* Separators inside a block value ("a # b") don't make it a list */
+  if((zRaw != orxNULL) && (strchr(zRaw, '#') != NULL) && (orxConfig_IsList(_zKey) != orxFALSE))
+  {
+    orxCHAR *pcItem, *pcNext;
+
+    mcpBuffer_Raw(_pstOut, "[");
+    for(pcItem = zRaw; pcItem != orxNULL; pcItem = pcNext)
+    {
+      if((pcNext = strchr(pcItem, '#')) != orxNULL)
+      {
+        *pcNext++ = orxCHAR_NULL;
+      }
+      mcpBuffer_String(_pstOut, pcItem);
+      if(pcNext != orxNULL) mcpBuffer_Raw(_pstOut, ",");
+    }
+    mcpBuffer_Raw(_pstOut, "]");
+  }
+  else
+  {
+    mcpBuffer_String(_pstOut, zRaw);
+  }
+
+  if(zRaw != orxNULL)
+  {
+    orxString_Delete(zRaw);
+  }
+}
+
+static void mcpHandle_Keys(const orxSTRING _zSection, orxBOOL _bRaw, mcpBUFFER *_pstOut)
 {
   orxU32          i, u32Count;
   const orxSTRING zParent;
@@ -459,7 +504,11 @@ static void mcpHandle_Keys(const orxSTRING _zSection, mcpBUFFER *_pstOut)
     if(i > 0) mcpBuffer_Raw(_pstOut, ",");
     mcpBuffer_Key(_pstOut, zKey);
 
-    if(orxConfig_IsList(zKey) != orxFALSE)
+    if(_bRaw != orxFALSE)
+    {
+      mcpBuffer_RawValue(_pstOut, zKey);
+    }
+    else if(orxConfig_IsList(zKey) != orxFALSE)
     {
       orxS32 j, s32Count = orxConfig_GetListCount(zKey);
       mcpBuffer_Raw(_pstOut, "[");
@@ -573,10 +622,11 @@ static void mcpHandleRequest(mcpCLIENT *_pstClient, orxCHAR *_zLine, mcpBUFFER *
   else if(orxString_ICompare(zVerb, "EVAL") == 0)     mcpHandle_Eval(zArgs, _pstOut);
   else if(orxString_ICompare(zVerb, "COMMANDS") == 0) mcpHandle_Commands(zArgs, _pstOut);
   else if(orxString_ICompare(zVerb, "SECTIONS") == 0) mcpHandle_Sections(zArgs, _pstOut);
-  else if(orxString_ICompare(zVerb, "KEYS") == 0)     mcpHandle_Keys(zArgs, _pstOut);
+  else if(orxString_ICompare(zVerb, "KEYS") == 0)     mcpHandle_Keys(zArgs, orxFALSE, _pstOut);
+  else if(orxString_ICompare(zVerb, "RAWKEYS") == 0)  mcpHandle_Keys(zArgs, orxTRUE, _pstOut);
   else if(orxString_ICompare(zVerb, "OBJECTS") == 0)  mcpHandle_Objects(zArgs, _pstOut);
   else if(orxString_ICompare(zVerb, "LOGS") == 0)     mcpHandle_Logs(zArgs, _pstOut);
-  else                                                mcpBuffer_Error(_pstOut, "Unknown verb (PING, EVAL, COMMANDS, SECTIONS, KEYS, OBJECTS, LOGS)");
+  else                                                mcpBuffer_Error(_pstOut, "Unknown verb (PING, EVAL, COMMANDS, SECTIONS, KEYS, RAWKEYS, OBJECTS, LOGS)");
 
   mcpBuffer_Raw(_pstOut, "\n");
 }
@@ -614,7 +664,7 @@ static orxBOOL mcpSendAll(mcpSOCKET _stSocket, const orxCHAR *_pcData, orxU32 _u
 
   while(u32Sent < _u32Length)
   {
-    int iResult = (int)send(_stSocket, _pcData + u32Sent, (int)(_u32Length - u32Sent), 0);
+    int iResult = (int)send(_stSocket, _pcData + u32Sent, (int)(_u32Length - u32Sent), MSG_NOSIGNAL);
     if(iResult > 0)
     {
       u32Sent += (orxU32)iResult;
@@ -641,6 +691,13 @@ static void mcpAccept()
   {
     orxU32 i;
 
+#ifdef SO_NOSIGPIPE
+    {
+      int iNoSigPipe = 1;
+      setsockopt(stSocket, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&iNoSigPipe, sizeof(iNoSigPipe));
+    }
+#endif
+
     for(i = 0; (i < mcpKU32_MAX_CLIENTS) && (sstMCP.apstClients[i] != orxNULL); i++);
 
     if(i < mcpKU32_MAX_CLIENTS)
@@ -659,7 +716,7 @@ static void mcpAccept()
     else
     {
       static const char szBusy[] = "{\"ok\":false,\"error\":\"Too many clients\"}\n";
-      send(stSocket, szBusy, (int)sizeof(szBusy) - 1, 0);
+      send(stSocket, szBusy, (int)sizeof(szBusy) - 1, MSG_NOSIGNAL);
       mcpCloseSocket(stSocket);
     }
   }

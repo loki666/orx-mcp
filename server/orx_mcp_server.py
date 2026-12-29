@@ -80,26 +80,48 @@ class Bridge:
             raise ConnectionError("bridge closed the connection")
         return json.loads(raw)
 
+    def _drop_if_stale(self) -> None:
+        """Closes a connection the game already closed (e.g. it was restarted)."""
+        if self._sock is None:
+            return
+        try:
+            self._sock.settimeout(0)
+            stale = self._sock.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            stale = False  # open, nothing pending
+        except OSError:
+            stale = True
+        if stale:
+            self.close()
+        else:
+            self._sock.settimeout(TIMEOUT)
+
     def request(self, verb: str, args: str = "") -> dict[str, Any]:
         line = f"{verb} {args}".strip()
         if "\n" in line or "\r" in line:
             raise BridgeError("Requests must be a single line")
         with self._lock:
+            self._drop_if_stale()
             for attempt in (1, 2):
+                sent = False
                 try:
                     if self._sock is None:
                         self._connect()
-                    reply = self._roundtrip(line)
-                    break
-                except (OSError, ConnectionError, json.JSONDecodeError):
+                    sent = True
+                    return self._roundtrip(line)
+                except (OSError, ConnectionError, json.JSONDecodeError) as exc:
                     self.close()
+                    # The game may have run the command even though no reply came: never send it twice
+                    if sent and verb == "EVAL":
+                        raise BridgeError(
+                            f"No reply from the game on {HOST}:{PORT} ({exc}). The command may or may "
+                            "not have run, and was not retried: check the game's state first."
+                        ) from exc
                     if attempt == 2:
                         raise BridgeError(
                             f"Lost connection to the game on {HOST}:{PORT}. It may have exited or crashed."
                         )
-        if "lastSeq" in reply:
-            self.last_log_seq = max(self.last_log_seq, int(reply["lastSeq"]))
-        return reply
+        raise AssertionError("unreachable")
 
 
 bridge = Bridge()
@@ -202,8 +224,9 @@ def list_config_sections(prefix: str = "") -> list[str]:
 @mcp.tool(annotations=READ)
 def get_config_section(section: str) -> dict[str, Any]:
     """Returns a config section's own keys and values (lists as arrays) and its parent section.
-    Inherited keys are not expanded: follow 'parent' to see them."""
-    reply = _check(bridge.request("KEYS", section))
+    Values are literal, as written in config: commands (%...) and random ranges (a ~ b) are not
+    evaluated, use get_config_value for that. Inherited keys are not expanded: follow 'parent'."""
+    reply = _check(bridge.request("RAWKEYS", section))
     return {"section": reply["section"], "parent": reply["parent"], "keys": reply["keys"]}
 
 
@@ -246,8 +269,9 @@ def get_logs(only_new: bool = True) -> list[str]:
     just the lines produced since the previous get_logs call."""
     since = bridge.last_log_seq if only_new else 0
     reply = _check(bridge.request("LOGS", str(since)))
-    if only_new:
-        bridge.last_log_seq = int(reply.get("lastSeq", since))
+    if int(reply["lastSeq"]) < since:  # the game was restarted: its log numbering too
+        reply = _check(bridge.request("LOGS", "0"))
+    bridge.last_log_seq = int(reply["lastSeq"])
     return _logs(reply)
 
 

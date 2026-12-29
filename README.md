@@ -74,6 +74,8 @@ Claude Desktop (`claude_desktop_config.json`):
 { "mcpServers": { "orx": { "command": "python", "args": ["/absolute/path/to/server/orx_mcp_server.py"] } } }
 ```
 
+Update the plugin and the server together: `get_config_section` needs a plugin that knows `RAWKEYS`.
+
 The MCP server must run on the same machine as the game. Screenshots are read from the game's folder.
 
 ## Tools
@@ -84,7 +86,7 @@ The MCP server must run on the same machine as the game. Screenshots are read fr
 | `run_command` | Any orx console command line, with its result and the log lines it produced |
 | `run_commands` | Several commands in order. A standalone `^` becomes the previous result |
 | `list_commands` | Command prototypes, filtered by prefix (`Object.`, `Camera.` …) |
-| `list_config_sections` / `get_config_section` | Browse config: keys, lists, parent section |
+| `list_config_sections` / `get_config_section` | Browse config: keys, lists, parent section. Values are literal, nothing is evaluated |
 | `get_config_value` / `set_config_value` | Read resolved values / change config in memory |
 | `list_objects` | Live objects: GUID, name, group, enabled, world position, parent/owner |
 | `create_object` / `delete_object` | Spawn from a config section / remove by GUID |
@@ -109,8 +111,10 @@ Plain TCP. Each request is one text line, and each response is one JSON line. Yo
 ```
 PING                   AUTH <token>          EVAL <command line>
 COMMANDS [prefix]      SECTIONS [prefix]     KEYS <section>
-OBJECTS [name filter]  LOGS [since-seq]
+OBJECTS [name filter]  LOGS [since-seq]       RAWKEYS <section>
 ```
+
+`KEYS` resolves values, which runs any `%command` they contain and draws random ranges. `RAWKEYS` returns them as written.
 
 You can poke at it with `nc 127.0.0.1 4747`. That makes it easy to drive from other tools too, like editors, test scripts or CI smoke tests.
 
